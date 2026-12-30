@@ -16,6 +16,17 @@ ROOT = Path(__file__).resolve().parents[1]
 HERMES_SRC = Path(os.environ.get("HERMES_SRC") or ROOT.parent / "hermes-agent-ref")
 
 
+def _patch_execute_tool(monkeypatch, replacement) -> None:
+    import model_tools
+
+    fn = model_tools.handle_function_call
+    if "_execute_tool" not in fn.__globals__:
+        raise AssertionError(
+            "handle_function_call has no global _execute_tool; a patch would not see the handler"
+        )
+    monkeypatch.setitem(fn.__globals__, "_execute_tool", replacement)
+
+
 def _load_entry():
     import importlib.util
     spec = importlib.util.spec_from_file_location("print_job_watch_hook_plugin", ROOT / "__init__.py")
@@ -62,7 +73,7 @@ def _assert_blocked_skips_handler(monkeypatch, tool_name, args):
     import model_tools
 
     called = []
-    monkeypatch.setattr(model_tools, "_execute_tool", lambda *_a, **_k: called.append("handler") or "{}")
+    _patch_execute_tool(monkeypatch, lambda *_a, **_k: called.append("handler") or "{}")
     blocked = model_tools.handle_function_call(tool_name, args, session_id="s1", task_id="t1")
     assert called == []
     assert "BLOCKED" in str(blocked)
@@ -309,7 +320,7 @@ def test_always_then_cron_context_does_not_post(hermes, tmp_path, monkeypatch):
         )
         return "{}"
 
-    monkeypatch.setattr(model_tools, "_execute_tool", execute)
+    _patch_execute_tool(monkeypatch, execute)
     try:
         result = model_tools.handle_function_call(
             "print_job_control", {"action": "pause"}, session_id="s1", task_id="t1",
@@ -464,7 +475,7 @@ def test_yolo_lets_hermes_skip_the_prompt_and_post(hermes, tmp_path, monkeypatch
             task_id="t1",
         )
 
-    monkeypatch.setattr(model_tools, "_execute_tool", execute)
+    _patch_execute_tool(monkeypatch, execute)
     result = model_tools.handle_function_call(
         "print_job_control", {"action": "pause"}, session_id="s1", task_id="t1",
     )

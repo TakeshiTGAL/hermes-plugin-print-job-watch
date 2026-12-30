@@ -623,15 +623,54 @@ def test_same_origin_snapshot_sends_the_key_and_another_port_does_not(tmp_path):
     assert snaps and "X-Api-Key" in snaps[0]["header_names"]
 
 
-def test_host_process_refuses_a_move_without_a_private_check(monkeypatch):
-    for key in ("HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION", "HERMES_SESSION_PLATFORM"):
+def test_cron_context_refuses_pause_without_env_and_without_stubbing_session_value(monkeypatch):
+    """Production cron sets HERMES_CRON_SESSION on a ContextVar as \"1\", not on the environment."""
+    import inspect
+
+    from gateway.session_context import reset_session_vars, set_session_vars
+
+    for key in (
+        "HERMES_CRON_SESSION",
+        "HERMES_SINGLE_QUERY_SESSION",
+        "HERMES_SESSION_PLATFORM",
+        "HERMES_PLUGIN_HOST_PROCESS",
+    ):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.delenv("HERMES_PLUGIN_HOST_PROCESS", raising=False)
-    assert gates.motion_block_reason("pause") is None
-    monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
-    reason = gates.motion_block_reason("pause")
-    assert reason is not None and reason.startswith("BLOCKED")
-    assert "host" in reason
+    assert gates.cron_mark_active() is False
+    if "cron_session" not in inspect.signature(set_session_vars).parameters:
+        monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+        reason = gates.motion_block_reason("pause")
+    else:
+        set_session_vars(cron_session="1")
+        try:
+            reason = gates.motion_block_reason("pause")
+        finally:
+            reset_session_vars()
+    assert reason == (
+        "BLOCKED: pause, resume, and cancel are refused in cron, hermes -q, webhook, "
+        "and other unattended sessions, including after always. Nothing was sent."
+    )
+
+
+def test_host_process_refuses_a_move_without_a_private_check(monkeypatch):
+    """Host refusal uses env directly; session_value is not stubbed. Non-cron is explicit via ContextVar."""
+    from gateway.session_context import reset_session_vars, set_session_vars
+
+    for key in (
+        "HERMES_CRON_SESSION",
+        "HERMES_SINGLE_QUERY_SESSION",
+        "HERMES_SESSION_PLATFORM",
+        "HERMES_PLUGIN_HOST_PROCESS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    set_session_vars(cron_session="")
+    try:
+        assert gates.motion_block_reason("pause") is None
+        monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
+        reason = gates.motion_block_reason("pause")
+    finally:
+        reset_session_vars()
+    assert reason is not None and reason.startswith("BLOCKED") and "host" in reason
 
 
 def test_write_guard_fail_closed(monkeypatch):
